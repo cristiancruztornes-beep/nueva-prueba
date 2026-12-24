@@ -1,22 +1,22 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# XProto
 
-# Run and deploy your AI Studio app
+Cliente Android XMPP, TURN y túnel WebRTC `rtcvpn` (`VpnService`) compatible con `xproto.py` y `rtcvpn_server.py`.
 
-This contains everything you need to run your app locally.
+## Compilar en GitHub Actions
 
-View your app in AI Studio: https://ai.studio/apps/01ec50d3-3fc3-4f1f-a282-15f0e3733bd7
+El repositorio incluye el flujo `.github/workflows/android-build.yml`:
 
-## Run Locally
+1. Sube el proyecto a GitHub.
+2. En cada `push` o `pull_request` a `main` / `master` (o manualmente desde la pestaña **Actions → Compilar APK Android → Run workflow**):
+   - Instala JDK 21 y Android SDK 37 (`platforms;android-37.0` y `build-tools;37.0.0`).
+   - Restaura `debug.keystore` desde `debug.keystore.base64` (o genera uno temporal con `keytool` si no existe).
+   - Ejecuta las pruebas unitarias (`:app:testDebugUnitTest`).
+   - Compila y sube el artefacto descargable **`XProto-debug-apk`**.
 
-**Prerequisites:**  [Android Studio](https://developer.android.com/studio)
+### APK Release firmado (opcional)
 
+Para compilar un APK `release` desde **Run workflow** activando **`build_release`**, configura estos Secrets en **Settings → Secrets and variables → Actions**:
 
-1. Open Android Studio
-2. Select **Open** and choose the directory containing this project
-3. Allow Android Studio to fix any incompatibilities as it imports the project.
-4. Create a file named `.env` in the project directory and set `GEMINI_API_KEY` in that file to your Gemini API key (see `.env.example` for an example)
-5. Remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
-6. Run the app on an emulator or physical device
-7. If you have already published your app in AI Studio, please [request upload key reset](https://support.google.com/googleplay/android-developer/answer/9842756#zippy=%2Crequest-an-upload-key-reset) in Google Play Console.
+- `RELEASE_KEYSTORE_BASE64`: tu keystore `.jks` (alias `upload`) codificado en Base64.
+- `STORE_PASSWORD`: contraseña del keystore.
+- `KEY_PASSWORD`: contraseña de la clave `upload`.

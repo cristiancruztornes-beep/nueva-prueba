@@ -232,6 +232,11 @@ class XProtoViewModel(application: Application) : AndroidViewModel(application),
         }
     }
 
+    fun clearTrafficHistory() {
+        TunnelRuntimeBus.clearTrafficHistory()
+        _events.tryEmit("Historial de tráfico reiniciado")
+    }
+
     fun runTcpProbe() {
         val bridge = TunnelRuntimeBus.activeBridge
         val target = _uiState.value.tunnelConfig.probeTarget.trim()

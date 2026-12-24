@@ -71,6 +71,7 @@ import com.example.ui.components.CodeBlock
 import com.example.ui.components.ConsoleCard
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.TagBadge
+import com.example.ui.components.TrafficChartCard
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.MonoCompactStyle
 import com.example.xproto.TunnelConfig
@@ -89,6 +90,7 @@ fun TunnelScreen(
     onDisconnectVpnClicked: () -> Unit,
     onSendPing: () -> Unit,
     onRunProbe: () -> Unit,
+    onClearTrafficHistory: () -> Unit,
     onCopied: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -343,6 +345,15 @@ fun TunnelScreen(
                         modifier = Modifier.weight(0.9f),
                     )
                 }
+            }
+
+            // Real-time TX/RX Traffic Chart (60s window, smooth filled curves)
+            item {
+                TrafficChartCard(
+                    history = tState.trafficHistory,
+                    isSampling = tState.isActive,
+                    onClearHistory = onClearTrafficHistory,
+                )
             }
 
             // Account & Server Phone Card

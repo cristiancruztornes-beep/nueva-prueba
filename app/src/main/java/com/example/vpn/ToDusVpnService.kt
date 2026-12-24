@@ -50,6 +50,7 @@ class ToDusVpnService : VpnService(), TodusXmppListener, WebRtcTunnelListener {
     private var connectJob: Job? = null
     private var tunReaderJob: Job? = null
     private var pingLoopJob: Job? = null
+    private var telemetryJob: Job? = null
 
     @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
@@ -275,8 +276,9 @@ class ToDusVpnService : VpnService(), TodusXmppListener, WebRtcTunnelListener {
             )
             updateNotification("Conectado a ${accept.serverPhone} · TURN relay")
 
-            // Send initial PING right away for RTT readout
+            // Send initial PING right away for RTT readout and start 1 Hz traffic telemetry
             packetBridge.sendPing()
+            startTelemetryLoop(packetBridge)
             if (autoPing) {
                 startPingLoop(packetBridge)
             }
@@ -354,6 +356,45 @@ class ToDusVpnService : VpnService(), TodusXmppListener, WebRtcTunnelListener {
         }
     }
 
+    private fun startTelemetryLoop(packetBridge: TunPacketBridge) {
+        telemetryJob?.cancel()
+        TunnelRuntimeBus.clearTrafficHistory()
+        telemetryJob = scope.launch {
+            var prevTimeMs = System.currentTimeMillis()
+            var prevTx = packetBridge.currentTxBytes()
+            var prevRx = packetBridge.currentRxBytes()
+            // Emit initial baseline sample at t=0
+            TunnelRuntimeBus.appendTrafficSample(
+                TrafficSample(
+                    timestampMs = prevTimeMs,
+                    txRateBps = 0.0,
+                    rxRateBps = 0.0,
+                    totalTxBytes = prevTx,
+                    totalRxBytes = prevRx,
+                ),
+            )
+            while (isActive && !stopping.get()) {
+                delay(1_000L)
+                if (stopping.get()) break
+                val nowMs = System.currentTimeMillis()
+                val curTx = packetBridge.currentTxBytes()
+                val curRx = packetBridge.currentRxBytes()
+                val sample = TrafficTelemetry.computeSample(
+                    nowMs = nowMs,
+                    currentTxBytes = curTx,
+                    currentRxBytes = curRx,
+                    prevTimestampMs = prevTimeMs,
+                    prevTxBytes = prevTx,
+                    prevRxBytes = prevRx,
+                )
+                TunnelRuntimeBus.appendTrafficSample(sample)
+                prevTimeMs = nowMs
+                prevTx = curTx
+                prevRx = curRx
+            }
+        }
+    }
+
     private fun updateStage(stage: TunnelStage, detail: String) {
         TunnelRuntimeBus.updateState {
             it.copy(
@@ -366,6 +407,8 @@ class ToDusVpnService : VpnService(), TodusXmppListener, WebRtcTunnelListener {
     }
 
     private fun cleanupResources() {
+        telemetryJob?.cancel()
+        telemetryJob = null
         pingLoopJob?.cancel()
         pingLoopJob = null
         tunReaderJob?.cancel()

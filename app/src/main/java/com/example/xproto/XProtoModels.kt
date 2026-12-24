@@ -92,6 +92,7 @@ data class TunnelState(
     val connectedAtMs: Long? = null,
     val errorMessage: String? = null,
     val probe: TcpProbeState = TcpProbeState(),
+    val trafficHistory: List<com.example.vpn.TrafficSample> = emptyList(),
 ) {
     val isActive: Boolean get() = stage == TunnelStage.ACTIVE
     val isBusy: Boolean

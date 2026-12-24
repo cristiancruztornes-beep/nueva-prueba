@@ -303,6 +303,7 @@ fun XProtoApp(
                             onDisconnectVpnClicked = viewModel::stopVpnTunnel,
                             onSendPing = viewModel::sendTunnelPing,
                             onRunProbe = viewModel::runTcpProbe,
+                            onClearTrafficHistory = viewModel::clearTrafficHistory,
                             onCopied = viewModel::notifyCopied,
                         )
 

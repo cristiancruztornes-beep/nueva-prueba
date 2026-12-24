@@ -41,11 +41,27 @@ object TunnelRuntimeBus {
         _signals.tryEmit(Triple(incoming, peerJid, body))
     }
 
+    fun appendTrafficSample(sample: TrafficSample) {
+        _state.update { cur ->
+            cur.copy(
+                trafficHistory = TrafficTelemetry.appendSample(cur.trafficHistory, sample),
+            )
+        }
+    }
+
+    fun clearTrafficHistory() {
+        _state.update { cur ->
+            cur.copy(trafficHistory = emptyList())
+        }
+    }
+
     fun resetToIdle(detail: String = "Túnel desconectado.") {
         activeBridge = null
+        val previousHistory = _state.value.trafficHistory
         _state.value = TunnelState(
             stage = TunnelStage.IDLE,
             statusDetail = detail,
+            trafficHistory = previousHistory,
         )
     }
 

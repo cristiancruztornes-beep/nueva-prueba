@@ -73,6 +73,10 @@ class TunPacketBridge(
 
     fun activeStreamCount(): Int = tcpSessionsBySid.size + dnsSessionsBySid.size
 
+    fun currentTxBytes(): Long = txBytes.get()
+
+    fun currentRxBytes(): Long = rxBytes.get()
+
     fun handleOutboundTunPacket(packet: ByteArray, length: Int) {
         val ip = IpPacketCodec.parseIpv4Header(packet, length) ?: return
         when (ip.protocol) {
