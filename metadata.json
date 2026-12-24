@@ -1,6 +1,0 @@
-{
-  "name": "XProto",
-  "description": "Cliente XMPP y TURN para pruebas de protocolo toDus basado en xproto.py: autenticación Protobuf JWT, socket TLS, mensajería, consultas IQ/TURN y consola de stanzas.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
