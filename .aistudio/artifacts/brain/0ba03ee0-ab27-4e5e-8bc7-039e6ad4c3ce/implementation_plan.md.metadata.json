@@ -1,0 +1,6 @@
+{
+  "summary":  "Plan para añadir gráficos en tiempo real de tráfico TX/RX (últimos 60 segundos, curvas suaves rellenas) con selector entre velocidad instantánea y bytes totales acumulados en la pestaña Túnel.",
+  "updatedAt":  "2026-12-24T21:42:19.375429716Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}
