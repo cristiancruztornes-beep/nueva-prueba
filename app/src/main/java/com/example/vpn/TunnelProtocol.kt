@@ -215,20 +215,62 @@ object SignalingCodec {
         )
     }
 
+    private val relayCandidateRegex = Regex("\\btyp\\s+relay\\b")
+
     fun extractAnswerSdp(body: String): String? {
         if (!body.startsWith("ANSWER:")) return null
-        return body.removePrefix("ANSWER:")
+        return normalizeSdpLineEndings(body.removePrefix("ANSWER:"))
     }
 
     /**
-     * Counts relay vs non-relay candidates and returns relay-only SDP when desired.
+     * Normalizes SDP line endings to RFC 4566 CRLF (\r\n), because XMPP XML transport
+     * often strips \r into bare \n inside <b>...</b>.
+     */
+    fun normalizeSdpLineEndings(sdp: String): String {
+        val normalized = sdp.replace("\r\n", "\n").replace('\r', '\n').trimEnd('\n')
+        return if (normalized.isEmpty()) "" else normalized.replace("\n", "\r\n") + "\r\n"
+    }
+
+    /**
+     * Expands bare turn:/turns: URIs (as returned by todus:turn:cred, e.g. turn:152.207.206.92:3478)
+     * to try both default UDP and ?transport=tcp so WebRTC ICE succeeds on mobile networks where
+     * UDP TURN is blocked or dropped.
+     */
+    fun expandTurnUris(uris: List<String>): List<String> {
+        val expanded = LinkedHashSet<String>()
+        uris.forEach { raw ->
+            val uri = raw.trim()
+            if (uri.isEmpty()) return@forEach
+            expanded.add(uri)
+            val isTurn = uri.startsWith("turn:", ignoreCase = true) ||
+                uri.startsWith("turns:", ignoreCase = true)
+            if (isTurn) {
+                if (!uri.contains("transport=", ignoreCase = true)) {
+                    val sep = if ('?' in uri) "&" else "?"
+                    expanded.add("${uri}${sep}transport=tcp")
+                } else if (uri.contains("transport=udp", ignoreCase = true)) {
+                    expanded.add(
+                        uri.replace(Regex("transport=udp", RegexOption.IGNORE_CASE), "transport=tcp"),
+                    )
+                }
+            }
+        }
+        return expanded.toList()
+    }
+
+    fun isRelayCandidate(candidateSdp: String): Boolean =
+        relayCandidateRegex.containsMatchIn(candidateSdp)
+
+    /**
+     * Counts relay vs non-relay candidates in an SDP.
      */
     fun countSdpCandidates(sdp: String): Pair<Int, Int> {
         var relay = 0
         var other = 0
-        sdp.lineSequence().forEach { line ->
+        sdp.lineSequence().forEach { rawLine ->
+            val line = rawLine.trimEnd('\r')
             if (line.startsWith("a=candidate:")) {
-                if (line.contains(" typ relay ")) relay++ else other++
+                if (isRelayCandidate(line)) relay++ else other++
             }
         }
         return relay to other

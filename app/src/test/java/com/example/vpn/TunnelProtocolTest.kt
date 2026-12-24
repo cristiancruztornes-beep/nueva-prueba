@@ -132,4 +132,40 @@ class TunnelProtocolTest {
         assertEquals(44444, udp.dstPort)
         assertEquals(4, udp.payloadLength)
     }
+
+    @Test
+    fun signalingCodec_expandsTurnUrisForUdpAndTcp() {
+        val expanded = SignalingCodec.expandTurnUris(listOf("turn:152.207.206.92:3478"))
+        assertEquals(
+            listOf(
+                "turn:152.207.206.92:3478",
+                "turn:152.207.206.92:3478?transport=tcp",
+            ),
+            expanded,
+        )
+
+        val udpExplicit = SignalingCodec.expandTurnUris(
+            listOf("turn:152.207.206.92:3478?transport=udp", "turn:152.207.206.92:3478?transport=tcp"),
+        )
+        assertEquals(
+            listOf(
+                "turn:152.207.206.92:3478?transport=udp",
+                "turn:152.207.206.92:3478?transport=tcp",
+            ),
+            udpExplicit,
+        )
+    }
+
+    @Test
+    fun signalingCodec_normalizesAnswerSdpCrlfAndCountsRelayCandidates() {
+        val lfAnswer = "ANSWER:v=0\no=- 1 2 IN IP4 127.0.0.1\ns=-\nt=0 0\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\na=candidate:1 1 udp 16777215 152.207.206.92 50000 typ relay raddr 0.0.0.0 rport 0\na=candidate:2 1 udp 2122260223 192.168.1.10 51000 typ host"
+        val sdp = SignalingCodec.extractAnswerSdp(lfAnswer)
+        assertNotNull(sdp)
+        assertTrue(sdp!!.endsWith("\r\n"))
+        assertFalse(sdp.replace("\r\n", "").contains("\n"))
+
+        val (relay, other) = SignalingCodec.countSdpCandidates(sdp)
+        assertEquals(1, relay)
+        assertEquals(1, other)
+    }
 }

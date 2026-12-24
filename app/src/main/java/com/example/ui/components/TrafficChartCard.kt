@@ -127,6 +127,12 @@ fun TrafficChartCard(
                             index = index,
                             count = TrafficChartMode.entries.size,
                         ),
+                        colors = SegmentedButtonDefaults.colors(
+                            activeContainerColor = scheme.primaryContainer,
+                            activeContentColor = scheme.primary,
+                            inactiveContainerColor = scheme.surfaceContainerLowest,
+                            inactiveContentColor = scheme.onSurfaceVariant,
+                        ),
                         modifier = Modifier.testTag("chart_mode_${item.name.lowercase()}"),
                     ) {
                         Text(item.label, maxLines = 1)

@@ -142,6 +142,7 @@ class ToDusVpnService : VpnService(), TodusXmppListener, WebRtcTunnelListener {
         maxChunk: Int,
     ) {
         try {
+            cleanupResources()
             val clientPhone = config.cleanPhone
             if (clientPhone.isBlank()) {
                 throw IllegalArgumentException("Falta el número de cliente.")
@@ -152,13 +153,13 @@ class ToDusVpnService : VpnService(), TodusXmppListener, WebRtcTunnelListener {
 
             // 1. Auth JWT
             var jwt = config.jwt.trim()
+            val effectiveSecret = config.secret.ifBlank { XProtoCodec.randomSecret(32) }
             if (jwt.isBlank()) {
                 updateStage(TunnelStage.AUTH, "Obteniendo JWT en auth.todus.cu…")
-                val secret = config.secret.ifBlank { XProtoCodec.randomSecret(32) }
                 TunnelRuntimeBus.emitLog(LogLevel.AUTH, "[vpn] solicitando JWT para $clientPhone…")
                 val res = authClient.fetchAuthToken(
                     phone = clientPhone,
-                    secret = secret,
+                    secret = effectiveSecret,
                     authUrl = config.authUrl,
                     userAgent = config.userAgent,
                 )
@@ -166,10 +167,29 @@ class ToDusVpnService : VpnService(), TodusXmppListener, WebRtcTunnelListener {
                 TunnelRuntimeBus.emitLog(LogLevel.AUTH, "[vpn] JWT listo (${jwt.length} chars)")
             }
 
-            // 2. XMPP TLS connect
+            // 2. XMPP TLS connect (retry once with fresh JWT if a cached JWT was rejected)
             updateStage(TunnelStage.XMPP_CONNECTING, "Conectando XMPP TLS a ${config.host}:${config.port}…")
-            val activeCfg = config.copy(phone = clientPhone, jwt = jwt, resSuffix = XProtoDefaults.DEFAULT_RES_SUFFIX)
-            xmppClient.connect(activeCfg)
+            var activeCfg = config.copy(phone = clientPhone, jwt = jwt, resSuffix = XProtoDefaults.DEFAULT_RES_SUFFIX)
+            try {
+                xmppClient.connect(activeCfg)
+            } catch (authErr: Exception) {
+                if (config.jwt.isNotBlank() && authErr.message?.contains("rechazada", ignoreCase = true) == true) {
+                    TunnelRuntimeBus.emitLog(LogLevel.WARN, "[vpn] JWT previo rechazado, renovando token…")
+                    updateStage(TunnelStage.AUTH, "Renovando JWT en auth.todus.cu…")
+                    val res = authClient.fetchAuthToken(
+                        phone = clientPhone,
+                        secret = effectiveSecret,
+                        authUrl = config.authUrl,
+                        userAgent = config.userAgent,
+                    )
+                    jwt = res.jwt
+                    activeCfg = activeCfg.copy(jwt = jwt)
+                    updateStage(TunnelStage.XMPP_CONNECTING, "Reconectando XMPP TLS a ${config.host}:${config.port}…")
+                    xmppClient.connect(activeCfg)
+                } else {
+                    throw authErr
+                }
+            }
             TunnelRuntimeBus.emitLog(LogLevel.INFO, "[xmpp] sesión iniciada como ${activeCfg.fullJid}")
 
             // 3. CALL -> ACCEPT
@@ -185,14 +205,15 @@ class ToDusVpnService : VpnService(), TodusXmppListener, WebRtcTunnelListener {
                 acceptDeferred?.await()
             } ?: throw IllegalStateException("Timeout esperando ACCEPT de $serverBaseJid")
 
+            val expandedTurnUris = SignalingCodec.expandTurnUris(accept.turn.uris)
             TunnelRuntimeBus.emitLog(
                 LogLevel.RX,
-                "[rtc] llamada aceptada por ${accept.serverPhone} (${accept.serverJid}), turn=${accept.turn.uris}",
+                "[rtc] llamada aceptada por ${accept.serverPhone} (${accept.serverJid}), turn=$expandedTurnUris",
             )
             TunnelRuntimeBus.updateState {
                 it.copy(
                     serverJid = accept.serverJid,
-                    turnUris = accept.turn.uris,
+                    turnUris = expandedTurnUris,
                 )
             }
 
@@ -539,8 +560,17 @@ class ToDusVpnService : VpnService(), TodusXmppListener, WebRtcTunnelListener {
 
     override fun onIceConnectionStateChanged(state: PeerConnection.IceConnectionState) {
         if (state == PeerConnection.IceConnectionState.FAILED && !stopping.get()) {
-            TunnelRuntimeBus.emitLog(LogLevel.ERROR, "[rtc] ICE FAILED (revisa TURN y conexión)")
-            dcOpenDeferred?.completeExceptionally(IllegalStateException("Conexión WebRTC ICE fallida sobre TURN"))
+            val diag = webrtcClient.lastIceDiagnostic?.let { " ($it)" } ?: ""
+            val msg = "Conexión WebRTC ICE fallida sobre TURN$diag"
+            TunnelRuntimeBus.emitLog(LogLevel.ERROR, "[rtc] $msg")
+            dcOpenDeferred?.completeExceptionally(IllegalStateException(msg))
+            if (TunnelRuntimeBus.state.value.isActive) {
+                stopping.set(true)
+                TunnelRuntimeBus.setError(msg)
+                cleanupResources()
+                stopForegroundCompat()
+                stopSelf()
+            }
         }
     }
 

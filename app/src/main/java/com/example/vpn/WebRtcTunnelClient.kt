@@ -4,9 +4,12 @@ import android.content.Context
 import com.example.xproto.LogLevel
 import com.example.xproto.TurnConfig
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
+import org.webrtc.CandidatePairChangeEvent
 import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
+import org.webrtc.IceCandidateErrorEvent
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
@@ -26,7 +29,7 @@ interface WebRtcTunnelListener {
 
 /**
  * WebRTC client compatible with rtcvpn_server.py (aiortc):
- * - Relay-only ICE transport using TURN creds from ACCEPT:{turn:...}
+ * - Relay-only ICE transport using TURN creds from ACCEPT:{turn:...} (UDP + TCP fallback)
  * - Ordered DataChannel labeled "todus-vpn"
  */
 class WebRtcTunnelClient(
@@ -37,20 +40,28 @@ class WebRtcTunnelClient(
     private var peerConnection: PeerConnection? = null
     private var dataChannel: DataChannel? = null
 
+    @Volatile
+    var lastIceDiagnostic: String? = null
+        private set
+
     val isDataChannelOpen: Boolean
         get() = dataChannel?.state() == DataChannel.State.OPEN
 
     suspend fun createPeerAndOffer(
         turn: TurnConfig,
-        iceGatherTimeoutMs: Long = 10_000L,
+        iceGatherTimeoutMs: Long = 12_000L,
     ): String {
         close()
+        lastIceDiagnostic = null
         ensureFactoryInitialized(context.applicationContext)
 
         val factory = sharedFactory ?: throw IllegalStateException("No se pudo inicializar PeerConnectionFactory")
 
+        val expandedUris = SignalingCodec.expandTurnUris(turn.uris)
+        listener.onLog(LogLevel.INFO, "[rtc] TURN URIs configurados: $expandedUris")
+
         val iceServers = listOf(
-            PeerConnection.IceServer.builder(turn.uris)
+            PeerConnection.IceServer.builder(expandedUris)
                 .setUsername(turn.username)
                 .setPassword(turn.password)
                 .createIceServer(),
@@ -60,9 +71,12 @@ class WebRtcTunnelClient(
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
+            presumeWritableWhenFullyRelayed = true
         }
 
         val gatheringDone = CompletableDeferred<Unit>()
+        val firstRelayDeferred = CompletableDeferred<Unit>()
         val sawRelayCandidate = AtomicBoolean(false)
 
         val pcObserver = object : PeerConnection.Observer {
@@ -75,6 +89,10 @@ class WebRtcTunnelClient(
                 listener.onIceConnectionStateChanged(newState)
             }
 
+            override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
+                listener.onLog(LogLevel.INFO, "[rtc] peerConnectionState=$newState")
+            }
+
             override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
 
             override fun onIceGatheringChange(newState: PeerConnection.IceGatheringState) {
@@ -85,11 +103,27 @@ class WebRtcTunnelClient(
             }
 
             override fun onIceCandidate(candidate: IceCandidate) {
-                val isRelay = candidate.sdp.contains(" typ relay ")
+                val isRelay = SignalingCodec.isRelayCandidate(candidate.sdp)
                 if (isRelay) {
                     sawRelayCandidate.set(true)
-                    listener.onLog(LogLevel.INFO, "[rtc] candidato relay encontrado: ${candidate.sdp.take(70)}…")
+                    firstRelayDeferred.complete(Unit)
+                    listener.onLog(LogLevel.INFO, "[rtc] candidato relay: ${candidate.sdp.take(96)}")
+                } else {
+                    listener.onLog(LogLevel.INFO, "[rtc] candidato ICE: ${candidate.sdp.take(80)}")
                 }
+            }
+
+            override fun onIceCandidateError(event: IceCandidateErrorEvent) {
+                val detail = "ICE error ${event.errorCode}: ${event.errorText} (${event.url})"
+                lastIceDiagnostic = detail
+                listener.onLog(LogLevel.WARN, "[rtc] $detail")
+            }
+
+            override fun onSelectedCandidatePairChanged(event: CandidatePairChangeEvent) {
+                listener.onLog(
+                    LogLevel.INFO,
+                    "[rtc] par seleccionado (${event.reason}): ${event.local.sdp.take(58)} <-> ${event.remote.sdp.take(58)}",
+                )
             }
 
             override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) = Unit
@@ -137,30 +171,53 @@ class WebRtcTunnelClient(
             dataChannel = dc
         }
 
-        // Create Offer
+        // Create Offer and gather relay candidate(s)
         val offerSdp = createOfferAsync(pc)
         setLocalDescriptionAsync(pc, offerSdp)
 
-        // Wait for ICE relay gathering completion (or timeout)
+        // Wait until either the first relay candidate arrives or gathering finishes,
+        // then allow a short grace window for any secondary transport (e.g. UDP + TCP)
         withTimeoutOrNull(iceGatherTimeoutMs) {
-            gatheringDone.await()
+            select<Unit> {
+                firstRelayDeferred.onAwait { }
+                gatheringDone.onAwait { }
+            }
+        }
+        if (sawRelayCandidate.get() && !gatheringDone.isCompleted) {
+            withTimeoutOrNull(1_500L) {
+                gatheringDone.await()
+            }
         }
 
-        val finalSdp = pc.localDescription?.description
+        val rawLocalSdp = pc.localDescription?.description
             ?: throw IllegalStateException("localDescription SDP vacío")
+        val finalSdp = SignalingCodec.normalizeSdpLineEndings(rawLocalSdp)
         val (relayCount, otherCount) = SignalingCodec.countSdpCandidates(finalSdp)
         listener.onLog(
             LogLevel.INFO,
             "[rtc] OFFER listo (${finalSdp.length} chars, relay=$relayCount, otros=$otherCount, sawRelay=${sawRelayCandidate.get()})",
         )
+        if (relayCount == 0) {
+            val diag = lastIceDiagnostic?.let { ": $it" } ?: ""
+            throw IllegalStateException("Sin candidato TURN relay en $expandedUris$diag")
+        }
         return finalSdp
     }
 
     suspend fun setRemoteAnswer(answerSdp: String) {
         val pc = synchronized(lock) { peerConnection }
             ?: throw IllegalStateException("PeerConnection no inicializado")
-        val (relayCount, otherCount) = SignalingCodec.countSdpCandidates(answerSdp)
-        listener.onLog(LogLevel.INFO, "[rtc] aplicando ANSWER (${answerSdp.length} chars, relay=$relayCount, otros=$otherCount)")
+        val normalizedSdp = SignalingCodec.normalizeSdpLineEndings(answerSdp)
+        val (relayCount, otherCount) = SignalingCodec.countSdpCandidates(normalizedSdp)
+        listener.onLog(
+            LogLevel.INFO,
+            "[rtc] aplicando ANSWER (${normalizedSdp.length} chars, relay=$relayCount, otros=$otherCount)",
+        )
+        if (relayCount == 0) {
+            throw IllegalStateException(
+                "ANSWER recibido sin candidatos relay (relay=0); verifica conectividad TURN en rtcvpn_server.py",
+            )
+        }
 
         val done = CompletableDeferred<Unit>()
         pc.setRemoteDescription(
@@ -176,7 +233,7 @@ class WebRtcTunnelClient(
                     done.completeExceptionally(IllegalStateException("setRemoteDescription fallo: $error"))
                 }
             },
-            SessionDescription(SessionDescription.Type.ANSWER, answerSdp),
+            SessionDescription(SessionDescription.Type.ANSWER, normalizedSdp),
         )
         done.await()
     }
@@ -217,10 +274,7 @@ class WebRtcTunnelClient(
 
     private suspend fun createOfferAsync(pc: PeerConnection): SessionDescription {
         val result = CompletableDeferred<SessionDescription>()
-        val constraints = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "false"))
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
-        }
+        val constraints = MediaConstraints()
         pc.createOffer(
             object : SdpObserver {
                 override fun onCreateSuccess(sdp: SessionDescription) {

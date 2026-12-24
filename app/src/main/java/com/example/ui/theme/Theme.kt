@@ -9,36 +9,36 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-private val XProtoDarkColorScheme = darkColorScheme(
-    primary = SignalMint,
-    onPrimary = SignalMintDark,
-    primaryContainer = SignalMintContainer,
-    onPrimaryContainer = SignalMintOnContainer,
-    secondary = DiagnosticSky,
-    onSecondary = DiagnosticSkyDark,
-    secondaryContainer = DiagnosticSkyContainer,
-    onSecondaryContainer = DiagnosticSkyOnContainer,
-    tertiary = AmberWarn,
-    onTertiary = AmberWarnDark,
-    tertiaryContainer = AmberWarnContainer,
-    onTertiaryContainer = AmberWarnOnContainer,
-    error = SignalRed,
-    onError = SignalRedDark,
-    errorContainer = SignalRedContainer,
-    onErrorContainer = SignalRedOnContainer,
-    background = ObsidianBg,
-    onBackground = SlateTextPrimary,
-    surface = SlateSurface,
-    onSurface = SlateTextPrimary,
-    surfaceVariant = SlateSurfaceContainerHigh,
-    onSurfaceVariant = SlateTextSecondary,
-    surfaceContainerLowest = ObsidianBg,
-    surfaceContainerLow = SlateSurfaceContainerLow,
-    surfaceContainer = SlateSurfaceContainer,
-    surfaceContainerHigh = SlateSurfaceContainerHigh,
-    surfaceContainerHighest = SlateSurfaceContainerHighest,
-    outline = SlateOutline,
-    outlineVariant = SlateOutlineVariant,
+private val XProtoAmoledColorScheme = darkColorScheme(
+    primary = NeonCyan,
+    onPrimary = NeonCyanDeep,
+    primaryContainer = NeonCyanContainer,
+    onPrimaryContainer = NeonCyanOnContainer,
+    secondary = IceBlue,
+    onSecondary = IceBlueDeep,
+    secondaryContainer = IceBlueContainer,
+    onSecondaryContainer = IceBlueOnContainer,
+    tertiary = LaserAmber,
+    onTertiary = LaserAmberDeep,
+    tertiaryContainer = LaserAmberContainer,
+    onTertiaryContainer = LaserAmberOnContainer,
+    error = CoralRed,
+    onError = CoralRedDeep,
+    errorContainer = CoralRedContainer,
+    onErrorContainer = CoralRedOnContainer,
+    background = AmoledBlack,
+    onBackground = AmoledTextPrimary,
+    surface = AmoledBlack,
+    onSurface = AmoledTextPrimary,
+    surfaceVariant = AmoledSurfaceHigh,
+    onSurfaceVariant = AmoledTextSecondary,
+    surfaceContainerLowest = AmoledAbyss,
+    surfaceContainerLow = AmoledCarbon,
+    surfaceContainer = AmoledSurface,
+    surfaceContainerHigh = AmoledSurfaceHigh,
+    surfaceContainerHighest = AmoledSurfaceHighest,
+    outline = AmoledOutline,
+    outlineVariant = AmoledOutlineVariant,
 )
 
 private val XProtoLightColorScheme = lightColorScheme(
@@ -74,9 +74,9 @@ private val XProtoLightColorScheme = lightColorScheme(
 )
 
 val XProtoShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
 )
 
 @Composable
@@ -84,7 +84,7 @@ fun XProtoTheme(
     darkTheme: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = if (darkTheme) XProtoDarkColorScheme else XProtoLightColorScheme
+    val colorScheme = if (darkTheme) XProtoAmoledColorScheme else XProtoLightColorScheme
 
     MaterialTheme(
         colorScheme = colorScheme,

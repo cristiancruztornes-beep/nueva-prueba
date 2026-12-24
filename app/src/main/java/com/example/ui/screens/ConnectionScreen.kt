@@ -108,7 +108,7 @@ fun ConnectionScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             // Hero Status Card
@@ -116,7 +116,7 @@ fun ConnectionScreen(
                 val scheme = MaterialTheme.colorScheme
                 val heroGradient = Brush.linearGradient(
                     colors = listOf(
-                        if (state.isConnected) scheme.primaryContainer.copy(alpha = 0.55f)
+                        if (state.isConnected) scheme.primaryContainer.copy(alpha = 0.45f)
                         else scheme.surfaceContainer,
                         scheme.surfaceContainerLow,
                     ),
@@ -126,7 +126,7 @@ fun ConnectionScreen(
                     shape = MaterialTheme.shapes.large,
                     border = BorderStroke(
                         1.dp,
-                        if (state.isConnected) scheme.primary.copy(alpha = 0.5f)
+                        if (state.isConnected) scheme.primary.copy(alpha = 0.55f)
                         else scheme.outlineVariant,
                     ),
                 ) {
