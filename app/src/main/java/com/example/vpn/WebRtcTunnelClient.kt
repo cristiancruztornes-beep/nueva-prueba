@@ -10,27 +10,33 @@ import org.webrtc.CandidatePairChangeEvent
 import org.webrtc.DataChannel
 import org.webrtc.IceCandidate
 import org.webrtc.IceCandidateErrorEvent
+import org.webrtc.Loggable
+import org.webrtc.Logging
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.RTCStats
 import org.webrtc.RtpReceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 interface WebRtcTunnelListener {
     fun onLog(level: LogLevel, message: String)
     fun onDataChannelStateChanged(state: DataChannel.State)
     fun onDataChannelBinaryMessage(data: ByteArray)
     fun onIceConnectionStateChanged(state: PeerConnection.IceConnectionState)
+    fun onPeerConnectionStateChanged(state: PeerConnection.PeerConnectionState) = Unit
 }
 
 /**
  * WebRTC client compatible with rtcvpn_server.py (aiortc):
  * - Relay-only ICE transport using TURN creds from ACCEPT:{turn:...} (UDP + TCP fallback)
  * - Ordered DataChannel labeled "todus-vpn"
+ * - Captures native WebRTC ICE/TURN logs and RTCStats candidate-pair counters for diagnostics
  */
 class WebRtcTunnelClient(
     private val context: Context,
@@ -53,6 +59,13 @@ class WebRtcTunnelClient(
     ): String {
         close()
         lastIceDiagnostic = null
+        nativeInfoCount.set(0)
+        verboseNativeLogging = true
+        activeLoggerSink = listener
+        activeDiagRecorder = { detail ->
+            lastIceDiagnostic = detail
+        }
+
         ensureFactoryInitialized(context.applicationContext)
 
         val factory = sharedFactory ?: throw IllegalStateException("No se pudo inicializar PeerConnectionFactory")
@@ -70,9 +83,9 @@ class WebRtcTunnelClient(
             iceTransportsType = PeerConnection.IceTransportsType.RELAY
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
-            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            bundlePolicy = PeerConnection.BundlePolicy.BALANCED
             tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.ENABLED
-            presumeWritableWhenFullyRelayed = true
+            presumeWritableWhenFullyRelayed = false
         }
 
         val gatheringDone = CompletableDeferred<Unit>()
@@ -91,6 +104,7 @@ class WebRtcTunnelClient(
 
             override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
                 listener.onLog(LogLevel.INFO, "[rtc] peerConnectionState=$newState")
+                listener.onPeerConnectionStateChanged(newState)
             }
 
             override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
@@ -107,9 +121,9 @@ class WebRtcTunnelClient(
                 if (isRelay) {
                     sawRelayCandidate.set(true)
                     firstRelayDeferred.complete(Unit)
-                    listener.onLog(LogLevel.INFO, "[rtc] candidato relay: ${candidate.sdp.take(96)}")
+                    listener.onLog(LogLevel.INFO, "[rtc] candidato relay: ${candidate.sdp}")
                 } else {
-                    listener.onLog(LogLevel.INFO, "[rtc] candidato ICE: ${candidate.sdp.take(80)}")
+                    listener.onLog(LogLevel.INFO, "[rtc] candidato ICE: ${candidate.sdp}")
                 }
             }
 
@@ -122,7 +136,7 @@ class WebRtcTunnelClient(
             override fun onSelectedCandidatePairChanged(event: CandidatePairChangeEvent) {
                 listener.onLog(
                     LogLevel.INFO,
-                    "[rtc] par seleccionado (${event.reason}): ${event.local.sdp.take(58)} <-> ${event.remote.sdp.take(58)}",
+                    "[rtc] par seleccionado (${event.reason}): ${event.local.sdp} <-> ${event.remote.sdp}",
                 )
             }
 
@@ -154,6 +168,9 @@ class WebRtcTunnelClient(
                 override fun onStateChange() {
                     val state = dc.state()
                     listener.onLog(LogLevel.INFO, "[dc] DataChannel state=$state")
+                    if (state == DataChannel.State.OPEN) {
+                        verboseNativeLogging = false
+                    }
                     listener.onDataChannelStateChanged(state)
                 }
 
@@ -171,12 +188,11 @@ class WebRtcTunnelClient(
             dataChannel = dc
         }
 
-        // Create Offer and gather relay candidate(s)
         val offerSdp = createOfferAsync(pc)
         setLocalDescriptionAsync(pc, offerSdp)
 
-        // Wait until either the first relay candidate arrives or gathering finishes,
-        // then allow a short grace window for any secondary transport (e.g. UDP + TCP)
+        // Wait until first relay candidate arrives or gathering finishes,
+        // then allow a grace window for secondary transports (UDP + TCP) to complete.
         withTimeoutOrNull(iceGatherTimeoutMs) {
             select<Unit> {
                 firstRelayDeferred.onAwait { }
@@ -184,19 +200,22 @@ class WebRtcTunnelClient(
             }
         }
         if (sawRelayCandidate.get() && !gatheringDone.isCompleted) {
-            withTimeoutOrNull(1_500L) {
+            withTimeoutOrNull(2_500L) {
                 gatheringDone.await()
             }
         }
 
         val rawLocalSdp = pc.localDescription?.description
             ?: throw IllegalStateException("localDescription SDP vacío")
-        val finalSdp = SignalingCodec.normalizeSdpLineEndings(rawLocalSdp)
+        val finalSdp = SignalingCodec.appendEndOfCandidatesIfMissing(rawLocalSdp)
         val (relayCount, otherCount) = SignalingCodec.countSdpCandidates(finalSdp)
         listener.onLog(
             LogLevel.INFO,
             "[rtc] OFFER listo (${finalSdp.length} chars, relay=$relayCount, otros=$otherCount, sawRelay=${sawRelayCandidate.get()})",
         )
+        SignalingCodec.extractCandidateLines(finalSdp).forEachIndexed { idx, line ->
+            listener.onLog(LogLevel.INFO, "[rtc] OFFER cand[$idx]: $line")
+        }
         if (relayCount == 0) {
             val diag = lastIceDiagnostic?.let { ": $it" } ?: ""
             throw IllegalStateException("Sin candidato TURN relay en $expandedUris$diag")
@@ -213,6 +232,13 @@ class WebRtcTunnelClient(
             LogLevel.INFO,
             "[rtc] aplicando ANSWER (${normalizedSdp.length} chars, relay=$relayCount, otros=$otherCount)",
         )
+        val summary = SignalingCodec.extractSdpSummaryLines(normalizedSdp)
+        if (summary.isNotEmpty()) {
+            listener.onLog(LogLevel.INFO, "[rtc] ANSWER attrs: ${summary.joinToString(" | ")}")
+        }
+        SignalingCodec.extractCandidateLines(normalizedSdp).forEachIndexed { idx, line ->
+            listener.onLog(LogLevel.INFO, "[rtc] ANSWER cand[$idx]: $line")
+        }
         if (relayCount == 0) {
             throw IllegalStateException(
                 "ANSWER recibido sin candidatos relay (relay=0); verifica conectividad TURN en rtcvpn_server.py",
@@ -238,6 +264,66 @@ class WebRtcTunnelClient(
         done.await()
     }
 
+    /**
+     * Collects a compact ICE/TURN candidate-pair & transport report from the live PeerConnection
+     * before closing it. Safe to call from IO coroutine (never blocks WebRTC signaling_thread).
+     */
+    suspend fun collectIceStatsSummary(timeoutMs: Long = 800L): String? {
+        val pc = synchronized(lock) { peerConnection } ?: return null
+        val reportDeferred = CompletableDeferred<String>()
+        try {
+            pc.getStats { report ->
+                val statsMap = report.statsMap
+                val locals = statsMap.values.filter { it.type == "local-candidate" }
+                val remotes = statsMap.values.filter { it.type == "remote-candidate" }
+                val pairs = statsMap.values.filter { it.type == "candidate-pair" }
+                val transports = statsMap.values.filter { it.type == "transport" }
+
+                fun candDesc(s: RTCStats): String {
+                    val m = s.members
+                    val type = m["candidateType"] ?: "?"
+                    val proto = m["protocol"] ?: "?"
+                    val relayProto = m["relayProtocol"]?.let { "/$it" } ?: ""
+                    val addr = m["address"] ?: m["ip"] ?: "?"
+                    val port = m["port"] ?: "?"
+                    return "$type/$proto$relayProto@$addr:$port"
+                }
+
+                val pairDetails = pairs.joinToString("; ") { p ->
+                    val m = p.members
+                    val lid = m["localCandidateId"]?.toString()
+                    val rid = m["remoteCandidateId"]?.toString()
+                    val lDesc = lid?.let { statsMap[it] }?.let(::candDesc) ?: "?"
+                    val rDesc = rid?.let { statsMap[it] }?.let(::candDesc) ?: "?"
+                    val state = m["state"] ?: "?"
+                    val sent = m["requestsSent"] ?: 0
+                    val recv = m["responsesReceived"] ?: 0
+                    val reqIn = m["requestsReceived"] ?: 0
+                    val respOut = m["responsesSent"] ?: 0
+                    "$lDesc->$rDesc[$state sent=$sent recv=$recv in=$reqIn/$respOut]"
+                }
+
+                val transportDesc = transports.joinToString("; ") { t ->
+                    val m = t.members
+                    "ice=${m["iceState"] ?: "?"},dtls=${m["dtlsState"] ?: "?"}"
+                }
+
+                val localSummary = locals.joinToString(", ", transform = ::candDesc)
+                val remoteSummary = remotes.joinToString(", ", transform = ::candDesc)
+                val summary = buildString {
+                    append("local=[${localSummary.ifEmpty { "none" }}]")
+                    append(" remote=[${remoteSummary.ifEmpty { "none" }}]")
+                    if (pairDetails.isNotEmpty()) append(" pairs=[$pairDetails]")
+                    if (transportDesc.isNotEmpty()) append(" transport=[$transportDesc]")
+                }
+                reportDeferred.complete(summary)
+            }
+        } catch (_: Exception) {
+            return null
+        }
+        return withTimeoutOrNull(timeoutMs) { reportDeferred.await() }
+    }
+
     fun sendBinary(bytes: ByteArray): Boolean {
         val dc = synchronized(lock) { dataChannel } ?: return false
         if (dc.state() != DataChannel.State.OPEN) return false
@@ -251,6 +337,7 @@ class WebRtcTunnelClient(
     }
 
     fun close() {
+        verboseNativeLogging = false
         val oldDc: DataChannel?
         val oldPc: PeerConnection?
         synchronized(lock) {
@@ -269,6 +356,10 @@ class WebRtcTunnelClient(
             oldPc?.close()
             oldPc?.dispose()
         } catch (_: Exception) {
+        }
+        if (activeLoggerSink === listener) {
+            activeLoggerSink = null
+            activeDiagRecorder = null
         }
     }
 
@@ -320,7 +411,58 @@ class WebRtcTunnelClient(
         @Volatile
         private var sharedFactory: PeerConnectionFactory? = null
 
+        @Volatile
+        private var activeLoggerSink: WebRtcTunnelListener? = null
+
+        @Volatile
+        private var activeDiagRecorder: ((String) -> Unit)? = null
+
+        @Volatile
+        private var verboseNativeLogging = true
+
+        private val nativeInfoCount = AtomicInteger(0)
         private val factoryLock = Any()
+
+        private val relevantNativeLogRegex = Regex(
+            "turn|stun|ice|dtls|sctp|candidate|permission|allocate|channel|p2p|port|socket|network|error|fail|timeout",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private val nativeLoggable = Loggable { message, severity, tag ->
+            val sink = activeLoggerSink ?: return@Loggable
+            val cleanMsg = message.trim()
+            if (cleanMsg.isEmpty()) return@Loggable
+
+            when (severity) {
+                Logging.Severity.LS_ERROR -> {
+                    val line = "$tag: $cleanMsg"
+                    if (relevantNativeLogRegex.containsMatchIn(line)) {
+                        activeDiagRecorder?.invoke(line.take(180))
+                    }
+                    sink.onLog(LogLevel.ERROR, "[rtc-native] $line")
+                }
+
+                Logging.Severity.LS_WARNING -> {
+                    val line = "$tag: $cleanMsg"
+                    if (relevantNativeLogRegex.containsMatchIn(line)) {
+                        activeDiagRecorder?.invoke(line.take(180))
+                    }
+                    sink.onLog(LogLevel.WARN, "[rtc-native] $line")
+                }
+
+                Logging.Severity.LS_INFO -> {
+                    if (verboseNativeLogging &&
+                        nativeInfoCount.get() < 120 &&
+                        (relevantNativeLogRegex.containsMatchIn(tag) || relevantNativeLogRegex.containsMatchIn(cleanMsg))
+                    ) {
+                        nativeInfoCount.incrementAndGet()
+                        sink.onLog(LogLevel.INFO, "[rtc-native] $tag: $cleanMsg")
+                    }
+                }
+
+                else -> Unit
+            }
+        }
 
         private fun ensureFactoryInitialized(appContext: Context) {
             if (sharedFactory != null) return
@@ -329,6 +471,7 @@ class WebRtcTunnelClient(
                 if (!factoryInitialized) {
                     val initOptions = PeerConnectionFactory.InitializationOptions.builder(appContext)
                         .setEnableInternalTracer(false)
+                        .setInjectableLogger(nativeLoggable, Logging.Severity.LS_INFO)
                         .createInitializationOptions()
                     PeerConnectionFactory.initialize(initOptions)
                     factoryInitialized = true

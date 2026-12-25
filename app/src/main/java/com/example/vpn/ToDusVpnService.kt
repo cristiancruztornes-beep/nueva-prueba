@@ -305,7 +305,25 @@ class ToDusVpnService : VpnService(), TodusXmppListener, WebRtcTunnelListener {
             }
         } catch (e: Exception) {
             if (!stopping.get()) {
-                val msg = e.message ?: e::class.java.simpleName
+                val stats = try {
+                    webrtcClient.collectIceStatsSummary(800L)
+                } catch (_: Exception) {
+                    null
+                }
+                if (!stats.isNullOrBlank()) {
+                    TunnelRuntimeBus.emitLog(LogLevel.WARN, "[rtc-stats] $stats")
+                }
+                val baseMsg = e.message ?: e::class.java.simpleName
+                val nativeDiag = webrtcClient.lastIceDiagnostic
+                val msg = buildString {
+                    append(baseMsg)
+                    if (!nativeDiag.isNullOrBlank() && !baseMsg.contains(nativeDiag)) {
+                        append(" · ").append(nativeDiag)
+                    }
+                    if (!stats.isNullOrBlank()) {
+                        append(" · ").append(stats)
+                    }
+                }
                 TunnelRuntimeBus.emitLog(LogLevel.ERROR, "[vpn] $msg")
                 TunnelRuntimeBus.setError(msg)
                 cleanupResources()
@@ -560,13 +578,38 @@ class ToDusVpnService : VpnService(), TodusXmppListener, WebRtcTunnelListener {
 
     override fun onIceConnectionStateChanged(state: PeerConnection.IceConnectionState) {
         if (state == PeerConnection.IceConnectionState.FAILED && !stopping.get()) {
-            val diag = webrtcClient.lastIceDiagnostic?.let { " ($it)" } ?: ""
-            val msg = "Conexión WebRTC ICE fallida sobre TURN$diag"
-            TunnelRuntimeBus.emitLog(LogLevel.ERROR, "[rtc] $msg")
-            dcOpenDeferred?.completeExceptionally(IllegalStateException(msg))
-            if (TunnelRuntimeBus.state.value.isActive) {
-                stopping.set(true)
-                TunnelRuntimeBus.setError(msg)
+            handleRtcConnectionFailure("Conexión WebRTC ICE fallida sobre TURN")
+        }
+    }
+
+    override fun onPeerConnectionStateChanged(state: PeerConnection.PeerConnectionState) {
+        if (state == PeerConnection.PeerConnectionState.FAILED && !stopping.get()) {
+            handleRtcConnectionFailure("PeerConnection WebRTC falló sobre TURN")
+        }
+    }
+
+    private fun handleRtcConnectionFailure(prefix: String) {
+        val diag = webrtcClient.lastIceDiagnostic?.let { " ($it)" } ?: ""
+        val msg = "$prefix$diag"
+        val deferred = dcOpenDeferred
+        if (deferred != null && !deferred.isCompleted) {
+            // Let runTunnelLifecycle catch block collect RTCStats while PeerConnection is still alive
+            deferred.completeExceptionally(IllegalStateException(msg))
+            return
+        }
+        if (TunnelRuntimeBus.state.value.isActive && !stopping.getAndSet(true)) {
+            scope.launch {
+                val stats = try {
+                    webrtcClient.collectIceStatsSummary(800L)
+                } catch (_: Exception) {
+                    null
+                }
+                if (!stats.isNullOrBlank()) {
+                    TunnelRuntimeBus.emitLog(LogLevel.WARN, "[rtc-stats] $stats")
+                }
+                val fullMsg = if (!stats.isNullOrBlank()) "$msg · $stats" else msg
+                TunnelRuntimeBus.emitLog(LogLevel.ERROR, "[rtc] $fullMsg")
+                TunnelRuntimeBus.setError(fullMsg)
                 cleanupResources()
                 stopForegroundCompat()
                 stopSelf()

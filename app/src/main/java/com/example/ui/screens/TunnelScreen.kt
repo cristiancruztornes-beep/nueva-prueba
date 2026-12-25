@@ -58,8 +58,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -124,6 +126,7 @@ fun TunnelScreen(
                     onConnectClick = onConnectVpnClicked,
                     onDisconnectClick = onDisconnectVpnClicked,
                     onSendPing = onSendPing,
+                    onCopied = onCopied,
                 )
             }
 
@@ -486,8 +489,10 @@ private fun TunnelHeroCard(
     onConnectClick: () -> Unit,
     onDisconnectClick: () -> Unit,
     onSendPing: () -> Unit,
+    onCopied: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
+    val clipboard = LocalClipboardManager.current
     val isActive = tunnelState.isActive
     val isBusy = tunnelState.isBusy
     val isError = tunnelState.stage == TunnelStage.ERROR
@@ -558,6 +563,17 @@ private fun TunnelHeroCard(
                 style = MonoCompactStyle,
                 color = if (isError) scheme.error else scheme.onSurface,
             )
+
+            if (isError) {
+                AssistChip(
+                    onClick = {
+                        clipboard.setText(AnnotatedString(tunnelState.statusDetail))
+                        onCopied()
+                    },
+                    label = { Text("Copiar diagnóstico") },
+                    modifier = Modifier.testTag("copy_tunnel_error_chip"),
+                )
+            }
 
             if (tunnelState.serverJid.isNotBlank() || tunnelState.turnUris.isNotEmpty()) {
                 Surface(

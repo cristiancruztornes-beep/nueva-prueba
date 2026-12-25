@@ -262,6 +262,46 @@ object SignalingCodec {
         relayCandidateRegex.containsMatchIn(candidateSdp)
 
     /**
+     * Extracts all `a=candidate:` lines from an SDP.
+     */
+    fun extractCandidateLines(sdp: String): List<String> =
+        sdp.lineSequence()
+            .map { it.trimEnd('\r') }
+            .filter { it.startsWith("a=candidate:") }
+            .toList()
+
+    /**
+     * Extracts key negotiation attributes (m=, c=, a=setup:, a=ice-options:, a=end-of-candidates)
+     * for diagnostic logging without dumping crypto secrets.
+     */
+    fun extractSdpSummaryLines(sdp: String): List<String> =
+        sdp.lineSequence()
+            .map { it.trimEnd('\r') }
+            .filter { line ->
+                line.startsWith("m=") ||
+                    line.startsWith("c=") ||
+                    line.startsWith("a=setup:") ||
+                    line.startsWith("a=ice-options:") ||
+                    line == "a=end-of-candidates" ||
+                    line.startsWith("a=sctp-port:")
+            }
+            .toList()
+
+    /**
+     * Appends `a=end-of-candidates` to an already-gathered SDP if not already present,
+     * signaling to non-trickle peers (such as aiortc/aioice) that no further candidates will follow.
+     */
+    fun appendEndOfCandidatesIfMissing(sdp: String): String {
+        val normalized = normalizeSdpLineEndings(sdp)
+        if (normalized.isEmpty()) return ""
+        val lines = normalized.trimEnd('\r', '\n').split("\r\n")
+        if (lines.any { it == "a=end-of-candidates" }) {
+            return normalized
+        }
+        return (lines + "a=end-of-candidates").joinToString("\r\n") + "\r\n"
+    }
+
+    /**
      * Counts relay vs non-relay candidates in an SDP.
      */
     fun countSdpCandidates(sdp: String): Pair<Int, Int> {

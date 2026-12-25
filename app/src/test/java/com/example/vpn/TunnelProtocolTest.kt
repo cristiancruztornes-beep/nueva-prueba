@@ -168,4 +168,14 @@ class TunnelProtocolTest {
         assertEquals(1, relay)
         assertEquals(1, other)
     }
+
+    @Test
+    fun signalingCodec_appendsEndOfCandidatesIdempotently() {
+        val offerNoEnd = "v=0\no=- 1 2 IN IP4 127.0.0.1\ns=-\nt=0 0\na=candidate:1 1 udp 16860526 152.207.206.92 40000 typ relay"
+        val withEnd = SignalingCodec.appendEndOfCandidatesIfMissing(offerNoEnd)
+        assertTrue(withEnd.endsWith("a=end-of-candidates\r\n"))
+        assertEquals(1, SignalingCodec.extractCandidateLines(withEnd).size)
+        // Idempotent when called again
+        assertEquals(withEnd, SignalingCodec.appendEndOfCandidatesIfMissing(withEnd))
+    }
 }
